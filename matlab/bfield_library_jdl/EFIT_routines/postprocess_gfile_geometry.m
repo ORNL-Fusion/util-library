@@ -84,7 +84,7 @@ end
 % Keep contour polygons for the core-branch check during fast lookup.
 % The product V'*<|grad x|^2> is useful directly in transport equations.
 Table = struct();
-Table.version = 3;
+Table.version = 4;
 Table.Source = geometry_source(g);
 Table.requestedRefinement = refinement;
 Table.requestedPsiNLevels = psiNLevels;
@@ -159,7 +159,7 @@ fields = {'version','Source','requestedRefinement','requestedPsiNLevels','psiN',
 radiusFields = {'phiTorSep','rTorSep','rSaarelmaSep','separatrixRelativeChange','separatrixRefinement','separatrixIErr','separatrixErrorId','rhoTor','rhoSaarelma','xTor','xSaarelma','phiTor','rTor','rSaarelma','dPhiTorDpsiN','drTorDx','drSaarelmaDx','dVdrTor','dVdrSaarelma','gradRTorSqAvg','gradRSaarelmaSqAvg','transportMetricRTor','transportMetricRSaarelma','b0Reference','r0Reference','toroidalFieldSign','phiTorDefinition','rTorDefinition','rSaarelmaDefinition'};
 valid = isstruct(Table) && all(isfield(Table,[fields,radiusFields]));
 if valid
-    valid = Table.version == 3 && isequaln(Table.Source,geometry_source(g)) && isequaln(Table.requestedRefinement,refinement) && isequaln(Table.requestedPsiNLevels,psiNLevels) && Table.zSampling == g.zmaxis && Table.zOMP == 0 && numel(Table.psiN) >= 2 && all(diff(Table.psiN) > 0);
+    valid = Table.version == 4 && isequaln(Table.Source,geometry_source(g)) && isequaln(Table.requestedRefinement,refinement) && isequaln(Table.requestedPsiNLevels,psiNLevels) && Table.zSampling == g.zmaxis && Table.zOMP == 0 && numel(Table.psiN) >= 2 && all(diff(Table.psiN) > 0);
 end
 end
 

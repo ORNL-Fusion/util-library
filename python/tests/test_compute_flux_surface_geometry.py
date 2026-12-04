@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from math import factorial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -209,6 +210,63 @@ class FluxSurfaceGeometryTests(unittest.TestCase):
             self.assertLess(abs(integral/expected-1), 1e-6)
             self.assertAlmostEqual(phi, integral)
 
+    def test_triangle_quadrature_polynomials_and_orientation(self):
+        from EFITutils import _radial_triangle_integrals
+
+        # On this triangle, the integral of (R-1)^i * Z^j is i! j!/(i+j+2)!.
+        # Choose synthetic psiN and F so F/R equals each polynomial.
+        a = np.array([[1., 0.]])
+        b = np.array([[2., 0.]])
+        c = np.array([[1., 1.]])
+        for i in range(5):
+            for j in range(5-i):
+                with self.subTest(i=i, j=j):
+                    def flux(g, r, z):
+                        return r*(r-1)**i*z**j/4
+
+                    expected = factorial(i)*factorial(j)/factorial(i+j+2)
+                    with patch('EFITutils.calc_psiN', side_effect=flux):
+                        forward = _radial_triangle_integrals({}, a, b, c, lambda p: 4*p)
+                        reverse = _radial_triangle_integrals({}, a, c, b, lambda p: 4*p)
+                    np.testing.assert_allclose(forward[0, 0], expected, rtol=1e-13)
+                    np.testing.assert_allclose(reverse[0, 0], -expected, rtol=1e-13)
+
+    def test_small_triangle_error_within_total_tolerance(self):
+        from EFITutils import _enclosed_radial_integrals
+
+        # Doubling a tiny contribution violates its local relative tolerance,
+        # but changes the complete integral by much less than 1e-6.
+        contour = np.array([[1., 0.], [2., 0.], [1., 1.], [1., 0.]])
+        coarse = np.array([[1., 1.], [1e-9, 1e-9], [1., 1.]])
+        fine = coarse.copy()
+        fine[1] *= 2
+        children = np.tile(fine/4, (4, 1))
+        with patch('EFITutils._radial_triangle_integrals', side_effect=[coarse, children]) as integrate:
+            phi, inverse_r_area, error_id = _enclosed_radial_integrals(
+                {'rmaxis': 1.1, 'zmaxis': .1}, contour, None)
+        self.assertEqual(error_id, '')
+        self.assertEqual(integrate.call_count, 2)
+        np.testing.assert_allclose([phi, inverse_r_area], 2+2e-9, rtol=0, atol=1e-14)
+
+    def test_triangle_errors_do_not_cancel(self):
+        from EFITutils import _enclosed_radial_integrals
+
+        # Opposite changes in two signed contributions leave the sum unchanged,
+        # but their absolute error estimates must add rather than cancel.
+        contour = np.array([[1., 0.], [2., 0.], [1., 1.], [1., 0.]])
+        coarse = np.array([[1., 1.], [-.9, -.9], [.1, .1]])
+        fine = coarse+np.array([[.01, .01], [-.01, -.01], [0., 0.]])
+        children = np.tile(fine/4, (4, 1))
+        # Invalid data stops the next refinement. Reaching it confirms that
+        # the cancelling changes were not accepted as convergence.
+        invalid_children = np.full((8, 2), np.nan)
+        with patch('EFITutils._radial_triangle_integrals', side_effect=[coarse, children, invalid_children]) as integrate:
+            phi, inverse_r_area, error_id = _enclosed_radial_integrals(
+                {'rmaxis': 1.1, 'zmaxis': .1}, contour, None)
+        self.assertEqual(integrate.call_count, 3)
+        self.assertEqual(error_id, 'InvalidRadialIntegral')
+        self.assertTrue(np.isnan(phi) and np.isnan(inverse_r_area))
+
     def test_label_lookup_derivatives_shapes_and_status(self):
         g = make_elliptical_gfile()
         postprocess_gfile_geometry(g, refinement=4, psi_n_levels=[0.1, 0.25, 0.5, 0.75, 0.95])
@@ -290,7 +348,7 @@ class FluxSurfaceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'rebuild'):
             lookup_flux_surface_labels(g, p)
         postprocess_gfile_geometry(g, refinement=4, psi_n_levels=levels)
-        self.assertEqual(g['fluxSurfaceGeometry']['version'], 3)
+        self.assertEqual(g['fluxSurfaceGeometry']['version'], 4)
 
     def test_call_wide_validation(self):
         g = make_elliptical_gfile()

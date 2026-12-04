@@ -344,10 +344,11 @@ if isempty(coarse) || any(~isfinite(coarse(:)))
     return
 end
 
-% Compare a degree-two triangle rule with the sum over four children.
-% Refine only unresolved triangles; positive integrands make the summed
-% local relative-error estimates a relative-error estimate for each integral.
+% Compare each triangle integral with the sum over four children. The total
+% error includes accepted and active triangles, so small contributions need
+% not each satisfy a relative tolerance before the integral can converge.
 total = [0,0];
+errorEstimate = [0,0];
 relativeTolerance = 1e-6;
 for iDepth = 1:8
     if size(a,1) > 250000
@@ -365,15 +366,20 @@ for iDepth = 1:8
     end
     nTriangles = size(a,1);
     fine = childValues(1:nTriangles,:)+childValues(nTriangles+(1:nTriangles),:)+childValues(2*nTriangles+(1:nTriangles),:)+childValues(3*nTriangles+(1:nTriangles),:);
-    accepted = all(abs(fine-coarse) <= relativeTolerance*max(abs(fine),realmin),2);
-    total = total+sum(fine(accepted,:),1);
-    if all(accepted)
-        if all(isfinite(total) & total > 0)
-            phiTor = total(1);
-            inverseRArea = total(2);
-            errorId = '';
-        end
+    localError = abs(fine-coarse);
+    estimate = total+sum(fine,1);
+    estimatedError = errorEstimate+sum(localError,1);
+    if all(isfinite(estimate) & estimate > 0) && all(estimatedError <= relativeTolerance*estimate)
+        phiTor = estimate(1);
+        inverseRArea = estimate(2);
+        errorId = '';
         return
+    end
+    accepted = all(localError <= 0.5*relativeTolerance*max(abs(fine),realmin),2);
+    total = total+sum(fine(accepted,:),1);
+    errorEstimate = errorEstimate+sum(localError(accepted,:),1);
+    if all(accepted)
+        break
     end
     unresolved = repmat(~accepted,4,1);
     a = childA(unresolved,:);
@@ -385,22 +391,29 @@ errorId = 'RadialIntegralNotConverged';
 end
 
 function values = radial_triangle_integrals(g,a,b,c,Fpol)
-% Three equal-weight barycentric points integrate quadratic polynomials.
-% Each row contains integrals of |F|/R and 1/R over one physical triangle.
+% Map a tensor product of three-point Gauss rules from the unit square to
+% each triangle. The Jacobian is 2*area*(1-u); the rule integrates polynomials
+% through total degree four. Each row contains integrals of |F|/R and 1/R.
 area = abs((b(:,1)-a(:,1)).*(c(:,2)-a(:,2))-(c(:,1)-a(:,1)).*(b(:,2)-a(:,2)))/2;
 values = zeros(size(a,1),2);
-barycentric = [2/3,1/6,1/6;1/6,2/3,1/6;1/6,1/6,2/3];
-for iPoint = 1:3
-    points = barycentric(iPoint,1)*a+barycentric(iPoint,2)*b+barycentric(iPoint,3)*c;
-    [psiN,~,ierr] = calc_psiN(g,points(:,1).',points(:,2).',1);
-    if any(ierr | ~isfinite(psiN)) || any(points(:,1) <= 0)
-        values(:) = NaN;
-        return
+nodes = (1+[-sqrt(3/5),0,sqrt(3/5)])/2;
+weights = [5/18,4/9,5/18];
+for iU = 1:3
+    for iV = 1:3
+        u = nodes(iU);
+        v = nodes(iV);
+        weight = 2*weights(iU)*weights(iV)*(1-u);
+        points = a+u*(b-a)+(1-u)*v*(c-a);
+        [psiN,~,ierr] = calc_psiN(g,points(:,1).',points(:,2).',1);
+        if any(ierr | ~isfinite(psiN)) || any(points(:,1) <= 0)
+            values(:) = NaN;
+            return
+        end
+        % Endpoint values of F handle flux overshoots from polygon edges
+        % and interpolation near the magnetic axis.
+        fMagnitude = ppval(Fpol,max(0,min(1,psiN))).';
+        values = values+weight*[fMagnitude./points(:,1),1./points(:,1)];
     end
-    % Endpoint values of F handle flux overshoots from representing a
-    % smooth contour by polygon edges and interpolating the gfile near its axis.
-    fMagnitude = ppval(Fpol,max(0,min(1,psiN))).';
-    values = values+[fMagnitude./points(:,1),1./points(:,1)]/3;
 end
 values = values.*area;
 end

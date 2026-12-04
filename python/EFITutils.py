@@ -471,19 +471,28 @@ def _flux_contour_generator(g, refinement):
 
 
 def _radial_triangle_integrals(g, a, b, c, fpol):
-    """Degree-two quadrature of |F|/R and 1/R on oriented triangles."""
+    """Nine-point Gauss quadrature of |F|/R and 1/R on oriented triangles.
+
+    Map the unit square by a+u*(b-a)+(1-u)*v*(c-a). Its Jacobian is
+    twice the signed triangle area times (1-u). Three Gauss points in
+    each direction integrate polynomials through total degree four.
+    """
     signed_area = ((b[:, 0]-a[:, 0])*(c[:, 1]-a[:, 1])
                    - (c[:, 0]-a[:, 0])*(b[:, 1]-a[:, 1]))/2
     values = np.zeros((len(a), 2))
-    for weights in ((2/3, 1/6, 1/6), (1/6, 2/3, 1/6), (1/6, 1/6, 2/3)):
-        points = weights[0]*a + weights[1]*b + weights[2]*c
+    nodes, weights = np.polynomial.legendre.leggauss(3)
+    nodes, weights = (nodes+1)/2, weights/2
+    for i, j in np.ndindex(3, 3):
+        u, v = nodes[i], nodes[j]
+        weight = 2*weights[i]*weights[j]*(1-u)
+        points = a + u*(b-a) + (1-u)*v*(c-a)
         pn = calc_psiN(g, points[:, 0], points[:, 1])
         if np.any(~np.isfinite(pn)) or np.any(points[:, 0] <= 0):
             return np.full_like(values, np.nan)
         # A common bounded extension of F outside the core cancels between
         # overlapping signed triangles of a non-star-shaped contour.
-        values[:, 0] += fpol(np.clip(pn, 0, 1))/points[:, 0]/3
-        values[:, 1] += 1/points[:, 0]/3
+        values[:, 0] += weight*fpol(np.clip(pn, 0, 1))/points[:, 0]
+        values[:, 1] += weight/points[:, 0]
     return values*signed_area[:, None]
 
 
@@ -493,8 +502,10 @@ def _enclosed_radial_integrals(g, contour, fpol):
     Oriented triangles join the axis to every polygon edge. For concave,
     non-star-shaped surfaces, outside overlaps cancel by their signs; no
     assumption that the axis sees every boundary point is required. Each
-    triangle is refined adaptively. Tightening the local tolerance by the
-    cancellation factor controls the error of the signed sum.
+    triangle is refined adaptively. Convergence compares the sum of absolute
+    local error estimates with the signed integral, including both accepted
+    and still-active triangles. Local acceptance is tightened when signed
+    contributions cancel.
     """
     invalid = (np.nan, np.nan, 'InvalidRadialIntegral')
     if np.any(contour[:, 0] <= 0):
@@ -510,7 +521,8 @@ def _enclosed_radial_integrals(g, contour, fpol):
     if np.any(~np.isfinite(coarse)) or np.any(total_coarse <= 0):
         return invalid
     cancellation = np.max(np.sum(abs(coarse), axis=0)/total_coarse)
-    tolerance = 0.5e-6/max(1.0, cancellation)
+    relative_tolerance = 1e-6
+    tolerance = 0.5*relative_tolerance/max(1.0, cancellation)
     total = np.zeros(2)
     error_estimate = np.zeros(2)
     for depth in range(8):
@@ -525,12 +537,16 @@ def _enclosed_radial_integrals(g, contour, fpol):
             return invalid
         fine = children.reshape(4, len(a), 2).sum(axis=0)
         error = abs(fine-coarse)
-        accepted = np.all(error <= tolerance*np.maximum(abs(fine), np.finfo(float).tiny), axis=1)
+        estimate = total + fine.sum(axis=0)
+        estimated_error = error_estimate + error.sum(axis=0)
+        if (np.all(np.isfinite(estimate)) and np.all(estimate > 0)
+                and np.all(estimated_error <= relative_tolerance*estimate)):
+            return float(estimate[0]), float(estimate[1]), ''
+        accepted = np.all(
+            error <= tolerance*np.maximum(abs(fine), np.finfo(float).tiny), axis=1)
         total += fine[accepted].sum(axis=0)
         error_estimate += error[accepted].sum(axis=0)
         if np.all(accepted):
-            if np.all(np.isfinite(total)) and np.all(total > 0) and np.all(error_estimate <= 1e-6*total):
-                return float(total[0]), float(total[1]), ''
             break
         unresolved = np.tile(~accepted, 4)
         a, b, c = child_a[unresolved], child_b[unresolved], child_c[unresolved]
@@ -800,7 +816,7 @@ def _geometry_table_matches(table, g, refinement, levels):
                 'zOMP', 'zSampling', 'xDefinition', 'refinement'}
     required.update(_RADIAL_FIELDS + _REFERENCE_FIELDS + _EDGE_FIELDS + _SHIFT_FIELDS + ('separatrixErrorId',) + tuple(_RADIUS_DEFINITIONS))
     return (isinstance(table, dict) and required.issubset(table)
-            and table['version'] == 3 and table['requestedRefinement'] == refinement
+            and table['version'] == 4 and table['requestedRefinement'] == refinement
             and np.array_equal(table['requestedPsiNLevels'], levels)
             and table['sourceHash'] == _geometry_flux_hash(g)
             and len(table['psiN']) >= 2 and np.all(np.diff(table['psiN']) > 0))
@@ -864,7 +880,7 @@ def _save_geometry_cache(g, table):
 
 
 def postprocess_gfile_geometry(g, make_plots=False, refinement=None, psi_n_levels=None):
-    """Add or reuse a version-3 core geometry table, with x defined at Z=0.
+    """Add or reuse a version-4 core geometry table, with x defined at Z=0.
 
     Includes phiTor, rTor, rSaarelma, their derivatives, volume derivatives,
     squared-gradient averages and transport products. Enclosed integrals
@@ -920,7 +936,7 @@ def postprocess_gfile_geometry(g, make_plots=False, refinement=None, psi_n_level
     table = {name: np.asarray(geo[name][good], dtype=float) for name in names}
     if any(np.any(np.diff(table[name]) <= 0) for name in ('x', 'volume', 'phiTor', 'rSaarelma')):
         raise ValueError('x, volume or a flux radius is not monotonic; adjust refinement or levels')
-    table.update(version=3, requestedRefinement=refinement, requestedPsiNLevels=levels,
+    table.update(version=4, requestedRefinement=refinement, requestedPsiNLevels=levels,
                  sourceHash=_geometry_flux_hash(g), refinement=int(geo['refinement'][0]),
                  zSampling=float(g['zmaxis']), zOMP=0.0,
                  xDefinition='R_out(psiN,Z=0) - R_out(1,Z=0)',
@@ -954,7 +970,7 @@ def _validated_geometry_table(g):
     table = g.get('fluxSurfaceGeometry') if isinstance(g, dict) else None
     required = set(_GEOMETRY_FIELDS + _REFERENCE_FIELDS + _EDGE_FIELDS + _SHIFT_FIELDS + ('separatrixErrorId',)) | set(_RADIUS_DEFINITIONS)
     required |= {'version', 'sourceHash', 'contourR', 'contourZ', 'refinement', 'zOMP', 'xDefinition'}
-    if not isinstance(table, dict) or not required.issubset(table) or table['version'] != 3:
+    if not isinstance(table, dict) or not required.issubset(table) or table['version'] != 4:
         raise ValueError('rebuild the geometry table with postprocess_gfile_geometry')
     if table['sourceHash'] != _geometry_flux_hash(g):
         raise ValueError('stale geometry table: equilibrium inputs changed; run postprocess_gfile_geometry again')

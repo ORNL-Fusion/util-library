@@ -122,7 +122,7 @@ end
 Table = g.fluxSurfaceGeometry;
 sampleFields = {'x','areaRZ','volume','dVdx','gradXSqAvg','dpsiNdx','transportMetric','centroidR','phiTor','rTor','rSaarelma','dPhiTorDpsiN','drTorDx','drSaarelmaDx','dVdrTor','dVdrSaarelma','gradRTorSqAvg','gradRSaarelmaSqAvg','transportMetricRTor','transportMetricRSaarelma'};
 metadataFields = {'phiTorSep','rTorSep','rSaarelmaSep','separatrixRelativeChange','separatrixRefinement','separatrixIErr','separatrixErrorId','rhoTor','rhoSaarelma','xTor','xSaarelma','version','Source','psiN','contourR','contourZ','refinement','zOMP','xDefinition','b0Reference','r0Reference','toroidalFieldSign','phiTorDefinition','rTorDefinition','rSaarelmaDefinition'};
-if ~isstruct(Table) || ~isscalar(Table) || ~all(isfield(Table,[sampleFields,metadataFields])) || ~isequal(Table.version,3)
+if ~isstruct(Table) || ~isscalar(Table) || ~all(isfield(Table,[sampleFields,metadataFields])) || ~isequal(Table.version,4)
     error('lookup_flux_surface_geometry:InvalidTable','Rebuild the geometry table with postprocess_gfile_geometry')
 end
 if ~isnumeric(Table.psiN) || ~isreal(Table.psiN) || ~isvector(Table.psiN) || numel(Table.psiN) < 2 || any(~isfinite(Table.psiN(:))) || any(diff(Table.psiN(:)) <= 0) || any(Table.psiN(:) <= 0 | Table.psiN(:) >= 1)
