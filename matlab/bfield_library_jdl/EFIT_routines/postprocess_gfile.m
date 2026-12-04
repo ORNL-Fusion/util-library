@@ -22,23 +22,15 @@ for i = 0:g.mh-1
     g.z(1,i+1) = g.zmid - 0.5*g.zdim + g.dZ*i;
 end
 
-g.aminor = [];
-if ~isempty(g.bdry)
-    shape = calc_tokamak_shaping_parameters(g.bdry(1,:),g.bdry(2,:));
-    g.Rmin = shape.Rmin;
-    g.Rmax = shape.Rmax;
-    g.Zmin = shape.Zmin;
-    g.Zmax = shape.Zmax;
-    g.aminor = shape.a;
-    g.kappa = shape.kappa;
-    g.epsilon = shape.epsilon;
-    g.triUpper = shape.triUpper;
-    g.triLower = shape.triLower;
-    g.Rgeo = shape.Rgeo;
+% Boundary shape in metres, axis fields in tesla and plasma current in MA.
+Machine = calc_gfile_machine_parameters(g);
+names = fieldnames(Machine);
+for iName = 1:numel(names)
+    g.(names{iName}) = Machine.(names{iName});
 end
 
 g.nGW = [];
-if ~isempty(g.cpasma) && ~isempty(g.aminor) 
+if ~isempty(g.cpasma) && isfinite(g.aminor)
     g.nGW = g.cpasma/1e6/pi/g.aminor^2*1e20;
 end
 

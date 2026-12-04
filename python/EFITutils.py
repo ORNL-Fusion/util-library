@@ -1337,7 +1337,7 @@ def calc_psi_derivs(g,R,Z,inds=None):
 # bfield interpolation
 # Use readg_g3d_simple if you just want the gfile contents
 # JDL
-# Read a gfile and add interpolation quantities for psi and bfield calls.
+# Read a gfile and add machine parameters and field interpolation quantities.
 def readg_g3d(filename):
 
     g = readg_g3d_simple(filename)
@@ -1376,10 +1376,60 @@ def _warn_if_gfile_psi_may_be_wb(g, filename):
     )
 
 
+def calc_gfile_machine_parameters(g):
+    """Return boundary shape, axis fields and plasma current in metres, tesla and MA.
+
+    Boundary extrema define aminor=(Rmax-Rmin)/2, Rgeo=(Rmax+Rmin)/2,
+    Zgeo=(Zmax+Zmin)/2 and kappa=(Zmax-Zmin)/(2*aminor). triUpper and
+    triLower use R at the upper/lower Z extrema; delta is their mean.
+    These are boundary shape parameters, not a Miller fit. epsilon=aminor/Rgeo.
+    rmaxis and zmaxis identify the magnetic axis. b0Axis=bcentr*rzero/rmaxis
+    is the vacuum reference field there; bTorAxis=F(axis)/rmaxis is the
+    equilibrium toroidal field including the plasma contribution. ipMA is
+    cpasma/1e6. Fields and current retain their gfile signs. Missing boundary
+    or reference data give NaN.
+    """
+    names = ('Rmin', 'Rmax', 'Zmin', 'Zmax', 'aminor', 'Rgeo', 'Zgeo',
+             'kappa', 'epsilon', 'triUpper', 'triLower', 'delta',
+             'rmaxis', 'zmaxis', 'b0Axis', 'bTorAxis', 'ipMA')
+    machine = dict.fromkeys(names, np.nan)
+    machine['rmaxis'] = float(g['rmaxis'])
+    machine['zmaxis'] = float(g['zmaxis'])
+
+    # The header field is referenced to rzero; F(0) includes plasma currents.
+    r_axis = machine['rmaxis']
+    if np.isfinite(r_axis) and r_axis > 0:
+        machine['b0Axis'] = float(g.get('bcentr', np.nan)*g.get('rzero', np.nan)/r_axis)
+        fpol = np.asarray(g.get('fpol', []))
+        if fpol.size:
+            machine['bTorAxis'] = float(fpol.flat[0]/r_axis)
+    current = np.asarray(g.get('cpasma', []))
+    if current.size == 1:
+        machine['ipMA'] = float(current.item()/1e6)
+
+    # Boundary columns are points; the two rows contain R and Z. Shape
+    # parameters come from these points, independently of the flux grid.
+    boundary = np.asarray(g.get('bdry', []), dtype=float)
+    if (boundary.ndim == 2 and boundary.shape[0] == 2
+            and boundary.shape[1] >= 3 and np.all(np.isfinite(boundary))):
+        r, z = boundary
+        rmin, rmax = float(r.min()), float(r.max())
+        zmin, zmax = float(z.min()), float(z.max())
+        if rmin > 0 and rmax > rmin and zmax > zmin:
+            a, rgeo = (rmax-rmin)/2, (rmax+rmin)/2
+            upper, lower = (rgeo-r[np.argmax(z)])/a, (rgeo-r[np.argmin(z)])/a
+            machine.update(Rmin=rmin, Rmax=rmax, Zmin=zmin, Zmax=zmax,
+                           aminor=a, Rgeo=rgeo, Zgeo=(zmax+zmin)/2,
+                           kappa=(zmax-zmin)/(2*a), epsilon=a/rgeo,
+                           triUpper=float(upper), triLower=float(lower), delta=float((upper+lower)/2))
+    return machine
+
+
 # Add derived gfile quantities needed for psi and bfield interpolation.
 def postprocess_gfile(g):
     # A changed flux grid or axis invalidates any attached surface table.
     g.pop('fluxSurfaceGeometry', None)
+    g.update(calc_gfile_machine_parameters(g))
     nR = g['mw']
     nZ = g['mh']
 

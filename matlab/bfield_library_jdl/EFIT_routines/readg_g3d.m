@@ -47,7 +47,7 @@ if strcmp(action,'mat')
 
     if isfield(g,'version')
         if g.version == version_
-            g = refresh_fpol_pchip(g);
+            g = refresh_gfile_derived(g);
             warn_if_gfile_psi_may_be_wb(g);
             return;
         end
@@ -74,7 +74,7 @@ catch ME
         S = load(fname_mat);
         g = S.g;
         g.filename = filename;
-        g = refresh_fpol_pchip(g);
+        g = refresh_gfile_derived(g);
         warn_if_gfile_psi_may_be_wb(g);
         return
     elseif rawFileAccessError && ~force_rewrite
@@ -138,8 +138,14 @@ fprintf(2,'  No flux conversion was applied; derived B fields assume Wb/rad.\n')
 fprintf(2,'  If Wb is confirmed, call g = correct_gfile_wb_to_wb_per_radian(g).\n');
 end
 
-function g = refresh_fpol_pchip(g)
-% Upgrade an in-memory v10 cache without rebuilding the flux grid.
+function g = refresh_gfile_derived(g)
+% Refresh machine parameters and field interpolation without rebuilding the
+% flux grid or discarding previously computed flux-surface geometry.
+Machine = calc_gfile_machine_parameters(g);
+names = fieldnames(Machine);
+for iName = 1:numel(names)
+    g.(names{iName}) = Machine.(names{iName});
+end
 g.fpol_pp = pchip(g.pn,g.fpol);
 if isfield(g,'fpol_coeffs')
     g = rmfield(g,'fpol_coeffs');
