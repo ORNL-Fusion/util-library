@@ -19,7 +19,7 @@ plot = [
 ]
 
 [tool.setuptools]
-py-modules = ["EFITutils", "GeoUtils"]
+py-modules = ["EFITutils", "GeoUtils", "profiles"]
 packages = [
     "calc_B",
     "MPEX",
