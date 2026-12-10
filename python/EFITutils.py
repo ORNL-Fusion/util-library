@@ -1818,6 +1818,102 @@ def read_equ_file(filename):
     }
 
 
+def prepare_equilibrium_from_equ(filename, axis_guess=None):
+    """Prepare a SOLPS/DG EQU file for field and flux-surface calculations.
+
+    Uses read_equ_file and the same bicubic interpolation as readg_g3d.
+    axis_guess is an optional (R, Z) position in metres; the default is the
+    radial grid midpoint at Z=0. The nearest grid extremum seeds the axis
+    search. F=btf*rtf is constant because EQU has no F(psi) profile.
+    Plasma current and boundary shape are not supplied. No file is written.
+
+    g = prepare_equilibrium_from_equ('dg.equ')
+    g = postprocess_gfile_geometry(g)
+    """
+    from scipy.optimize import minimize
+
+    equ = read_equ_file(filename)
+    r, z, psi = equ['r'], equ['z'], equ['psi']
+    dr, dz = (r[-1]-r[0])/(len(r)-1), (z[-1]-z[0])/(len(z)-1)
+    if (min(len(r), len(z)) < 3 or dr <= 0 or dz <= 0
+            or not np.all(np.isfinite(r)) or not np.all(np.isfinite(z))
+            or not np.all(np.isfinite(psi))
+            or not np.allclose(r, np.linspace(r[0], r[-1], len(r)), rtol=0, atol=1e-3*dr)
+            or not np.allclose(z, np.linspace(z[0], z[-1], len(z)), rtol=0, atol=1e-3*dz)):
+        raise ValueError('EQU interpolation requires a finite, uniformly spaced R,Z grid')
+    if not np.isfinite(equ['btf']*equ['rtf']) or equ['btf'] == 0 or equ['rtf'] <= 0:
+        raise ValueError('EQU requires a nonzero reference field and positive reference radius')
+    if axis_guess is None:
+        axis_guess = ((r[0]+r[-1])/2, 0.0)
+    axis_guess = np.asarray(axis_guess, dtype=float)
+    if axis_guess.shape != (2,) or not np.all(np.isfinite(axis_guess)):
+        raise ValueError('axis_guess must be a finite (R, Z) pair in metres')
+
+    # An axis is a local flux extremum, whereas an X point is a saddle.
+    # Select the grid extremum nearest the guess, allowing either flux sign.
+    center = psi[1:-1, 1:-1]
+    minimum, maximum = np.ones(center.shape, dtype=bool), np.ones(center.shape, dtype=bool)
+    different = np.zeros(center.shape, dtype=bool)
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            if i != 0 or j != 0:
+                neighbor = psi[1+i:len(r)-1+i, 1+j:len(z)-1+j]
+                minimum &= center <= neighbor
+                maximum &= center >= neighbor
+                different |= center != neighbor
+    ir, iz = np.nonzero((minimum | maximum) & different)
+    if not len(ir):
+        raise ValueError('No interior flux extremum found in the EQU grid')
+    k = np.argmin((r[ir+1]-axis_guess[0])**2+(z[iz+1]-axis_guess[1])**2)
+    direction = 1.0 if minimum[ir[k], iz[k]] else -1.0
+    ir, iz = ir[k]+1, iz[k]+1
+
+    # The reader restores psib to the tabulated, boundary-relative flux.
+    # Keep current unspecified; field orientation follows bfield_equ_bicub.
+    g = dict(mw=len(r), mh=len(z), xdim=r[-1]-r[0], zdim=z[-1]-z[0],
+             rgrid1=r[0], zmid=(z[0]+z[-1])/2, psirz=psi,
+             rmaxis=r[ir], zmaxis=z[iz], ssimag=psi[ir, iz], ssibry=equ['psib'],
+             rzero=equ['rtf'], bcentr=equ['btf'], cpasma=[],
+             fpol=np.full(len(r), equ['btf']*equ['rtf']), equ_file=str(filename))
+    g = postprocess_gfile(g)
+    g['ip_sign'] = float(np.sign(equ['btf']))
+
+    # Refine in grid-cell units within two cells of the selected extremum.
+    # A signed flux minimum avoids convergence to a saddle of |grad psi|^2.
+    origin = np.array([g['R'][ir], g['Z'][iz]])
+    spacing = np.array([dr, dz])
+    psi0 = psi[ir, iz]
+    scale = np.max(abs(psi[ir-1:ir+2, iz-1:iz+2]-psi0))
+
+    def axis_flux(u):
+        point = origin+spacing*u
+        if (np.any(abs(u) > 2) or point[0] <= r[0] or point[0] >= r[-1]
+                or point[1] <= z[0] or point[1] >= z[-1]):
+            return np.inf
+        return direction*(float(g['ip_sign']*calc_psi(g, *point))-psi0)/scale
+
+    result = minimize(axis_flux, np.zeros(2), method='Nelder-Mead',
+                      options=dict(xatol=1e-9, fatol=1e-12, maxiter=500))
+    u = result.x
+    # Positive curvature in both directions confirms an O point, not a saddle.
+    h = 0.01
+    f0 = axis_flux(u)
+    hrr = (axis_flux(u+[h, 0])-2*f0+axis_flux(u-[h, 0]))/h**2
+    hzz = (axis_flux(u+[0, h])-2*f0+axis_flux(u-[0, h]))/h**2
+    hrz = (axis_flux(u+[h, h])-axis_flux(u+[h, -h])
+           - axis_flux(u+[-h, h])+axis_flux(u+[-h, -h]))/(4*h**2)
+    if (not result.success or np.any(abs(u) >= 1.9)
+            or not np.all(np.isfinite([f0, hrr, hzz, hrz]))
+            or hrr <= 0 or hzz <= 0 or hrr*hzz <= hrz**2):
+        raise ValueError('Could not locate a magnetic axis; supply axis_guess near the plasma core')
+    g['rmaxis'], g['zmaxis'] = map(float, origin+spacing*u)
+    g['ssimag'] = float(g['ip_sign']*calc_psi(g, g['rmaxis'], g['zmaxis']))
+    if not np.isfinite(g['ssibry']) or g['ssimag'] == g['ssibry']:
+        raise ValueError('EQU axis and separatrix fluxes must be finite and distinct')
+    g.update(calc_gfile_machine_parameters(g))
+    return g
+
+
 # Keep legacy r/z boundary aliases in sync with bdry/lim arrays.
 def _sync_gfile_boundary_aliases(g):
     if 'bdry' in g and np.asarray(g['bdry']).size:
